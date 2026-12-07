@@ -1,5 +1,6 @@
 import { prisma } from '../database/prisma';
 import { logger } from '../logger';
+import { AlertService } from '../alerts/AlertService';
 import {
   getSessionManager,
   onSessionConnected,
@@ -34,6 +35,7 @@ export class MessageQueue {
   private static instance: MessageQueue | null = null;
   private processing = new Set<string>();
   private timer: NodeJS.Timeout | null = null;
+  private alertService = new AlertService();
 
   static getInstance(): MessageQueue {
     if (!this.instance) {
@@ -147,7 +149,24 @@ export class MessageQueue {
             'Queued message sent'
           );
         } catch (error: any) {
-          await this.handleFailure(msg.id, msg.attempts + 1, msg.maxAttempts, error);
+          const permanentlyFailed = await this.handleFailure(
+            msg.id,
+            msg.attempts + 1,
+            msg.maxAttempts,
+            error
+          );
+
+          if (permanentlyFailed) {
+            // Fire alert rules listening to MESSAGE_FAILED (best-effort).
+            void this.alertService
+              .evaluateAndNotify(sessionId, 'MESSAGE_FAILED', {
+                messageId: msg.id,
+                to: msg.to,
+                attempts: msg.attempts + 1,
+                error: error?.message ?? String(error),
+              })
+              .catch(() => {});
+          }
         }
 
         // Space out sends so bursts don't get dropped by WhatsApp.
@@ -191,13 +210,16 @@ export class MessageQueue {
     return claimed.count === 1 ? candidate : null;
   }
 
-  /** Retry with backoff, or mark FAILED after max attempts. */
+  /**
+   * Retry with backoff, or mark FAILED after max attempts.
+   * @returns true when the message failed permanently.
+   */
   private async handleFailure(
     messageId: string,
     attempts: number,
     maxAttempts: number,
     error: unknown
-  ): Promise<void> {
+  ): Promise<boolean> {
     const lastError = error instanceof Error ? error.message : String(error);
 
     if (attempts >= maxAttempts) {
@@ -206,7 +228,7 @@ export class MessageQueue {
         data: { status: 'FAILED', lastError },
       });
       logger.warn({ messageId, attempts, lastError }, 'Message failed permanently');
-      return;
+      return true;
     }
 
     const backoff = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (attempts - 1));
@@ -219,6 +241,7 @@ export class MessageQueue {
       },
     });
     logger.warn({ messageId, attempts, backoff, lastError }, 'Message will be retried');
+    return false;
   }
 
   /**

@@ -23,6 +23,12 @@ export function createApp() {
   app.use(rateLimit({
     windowMs: config.rateLimit.windowMs,
     max: config.rateLimit.maxRequests,
+    // Health/liveness endpoints must never be rate-limited: the UI banner polls
+    // them and containers/orchestrators use them for healthchecks.
+    skip: (req) =>
+      req.path === '/health' ||
+      req.path === '/api/v1/health' ||
+      req.path.startsWith('/api/v1/health'),
     message: { error: { code: 'RATE_LIMIT', message: 'Too many requests, please try again later' } },
   }));
 

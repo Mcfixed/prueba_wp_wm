@@ -11,15 +11,16 @@ export class AlertService {
     details: Record<string, unknown> = {}
   ): Promise<void> {
     try {
-      // Get matching alert rules
+      // Get matching alert rules (a rule can listen to several events)
       const rules = await prisma.alertRule.findMany({
         where: {
           sessionId,
-          event,
           enabled: true,
+          events: { has: event },
         },
         include: {
           session: { select: { name: true, userId: true } },
+          recipients: { select: { id: true, email: true, enabled: true } },
         },
       });
 
@@ -76,12 +77,33 @@ export class AlertService {
         await sendWebhook(rule.sessionId, event, payload);
         break;
 
-      case 'EMAIL':
+      case 'EMAIL': {
+        // Destinatarios vinculados a la regla. Si la regla no tiene ninguno,
+        // se usan todos los destinatarios activos del dueño.
+        let targets: string[] = (rule.recipients ?? [])
+          .filter((r: any) => r.enabled)
+          .map((r: any) => r.email);
+
+        if (targets.length === 0) {
+          const fallback = await prisma.emailRecipient.findMany({
+            where: { userId: rule.session.userId, enabled: true },
+            select: { email: true },
+          });
+          targets = fallback.map((r) => r.email);
+        }
+
+        if (targets.length === 0) {
+          logger.warn({ ruleId: rule.id, event }, 'Alert EMAIL channel has no recipients');
+          break;
+        }
+
         await sendEmail({
+          to: targets,
           subject: `[WhatsApp Manager] ${event} - ${rule.session.name}`,
           html: this.buildEmailTemplate(event, rule.session.name, details),
         });
         break;
+      }
 
       case 'INTERNAL_LOG':
         await prisma.log.create({

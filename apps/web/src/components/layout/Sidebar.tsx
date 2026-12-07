@@ -22,7 +22,7 @@ const navItems = [
   { to: '/sessions', icon: MessageSquare, label: 'Sesiones' },
   { to: '/alerts', icon: Bell, label: 'Alertas' },
   { to: '/webhooks', icon: Webhook, label: 'Webhooks' },
-  { to: '/email', icon: Mail, label: 'Correo SMTP' },
+  { to: '/email', icon: Mail, label: 'Correos notificables' },
   { to: '/messages', icon: MessageSquare, label: 'Mensajes' },
   { to: '/messages/history', icon: History, label: 'Historial' },
   { to: '/logs', icon: FileText, label: 'Logs' },

@@ -206,7 +206,7 @@ export const messageApi = {
 // ── Alerts ──
 export const alertApi = {
   list: () => request<any[]>('/alerts'),
-  create: (data: { sessionId: string; event: string; channels: string[] }) =>
+  create: (data: { sessionId: string; events: string[]; channels: string[]; recipientIds?: string[] }) =>
     request<any>('/alerts', { method: 'POST', body: JSON.stringify(data) }),
   update: (id: string, data: any) =>
     request<any>(`/alerts/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
@@ -226,11 +226,43 @@ export const webhookApi = {
 };
 
 // ── Email ──
+// ── Email (destinatarios de avisos) ──
+export interface RecipientNotification {
+  ruleId: string;
+  sessionId: string | null;
+  sessionName: string;
+  events: string[];
+  /** true = la regla no tiene destinatarios asignados; se envía a todos los activos. */
+  fallback?: boolean;
+}
+
+export interface EmailRecipient {
+  id: string;
+  email: string;
+  enabled: boolean;
+  createdAt?: string;
+  notifications: RecipientNotification[];
+}
+
 export const emailApi = {
-  get: () => request<any>('/email'),
-  upsert: (data: any) =>
-    request<any>('/email', { method: 'PUT', body: JSON.stringify(data) }),
-  delete: () => request('/email', { method: 'DELETE' }),
+  sender: () => request<{ sender: string; configured: boolean }>('/email/sender'),
+  recipients: () => request<EmailRecipient[]>('/email/recipients'),
+  addRecipient: (email: string) =>
+    request<EmailRecipient>('/email/recipients', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  setRecipientEnabled: (id: string, enabled: boolean) =>
+    request<any>(`/email/recipients/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteRecipient: (id: string) => request(`/email/recipients/${id}`, { method: 'DELETE' }),
+  sendTest: (to?: string) =>
+    request<{ success: boolean; to: string[]; sender: string }>('/email/test', {
+      method: 'POST',
+      body: JSON.stringify({ to }),
+    }),
 };
 
 // ── Logs ──

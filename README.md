@@ -110,12 +110,52 @@ npm run dev
 | POST | `/api/v1/sessions/:id/restart` | Reiniciar sesión |
 
 ### Alertas
+Una regla pertenece a una **sesión** y puede escuchar **varios eventos** a la vez, notificando por uno o varios canales.
+
 | Método | Endpoint | Descripción |
 |---|---|---|
-| GET | `/api/v1/alerts` | Listar reglas |
-| POST | `/api/v1/alerts` | Crear regla |
-| PUT | `/api/v1/alerts/:id` | Actualizar regla |
+| GET | `/api/v1/alerts` | Listar reglas (incluye sesión y destinatarios) |
+| POST | `/api/v1/alerts` | Crear regla. Body: `{ sessionId, events: string[], channels: string[], recipientIds?: string[] }` |
+| PUT | `/api/v1/alerts/:id` | Editar regla (eventos, canales, `recipientIds`, `enabled`) |
 | DELETE | `/api/v1/alerts/:id` | Eliminar regla |
+
+Eventos disponibles: `SESSION_CONNECTED`, `SESSION_DISCONNECTED`, `QR_GENERATED`,
+`RETRIES_EXHAUSTED`, `MESSAGE_FAILED`.
+Canales: `EMAIL`, `SOCKET`, `INTERNAL_LOG`, `WEBHOOK`.
+
+> **Política de reconexión** (evita correos por "blips"): el socket de WhatsApp se cierra
+> y reabre con frecuencia (`428 Connection Terminated`, `515 restart required`). Para no
+> llenar el correo de avisos irrelevantes:
+> - La **conexión inicial** (p. ej. al reiniciar el backend) **no** alerta.
+> - Un **blip** que reconecta antes del umbral **no** alerta.
+> - Una caída que dura **≥ `ALERT_RECONNECT_MIN_DOWNTIME_MS`** (por defecto `60000` ms)
+>   alerta `SESSION_DISCONNECTED`; al recuperarse alerta `SESSION_CONNECTED` (con los
+>   segundos caídos en `details`).
+>
+> Así nunca llega un "reconectado" sin su "caído" correspondiente.
+
+### Correos notificables
+El **remitente** (quién envía los correos) se define **solo en el backend**, en `.env`
+(`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`) — no es editable desde la UI.
+Los **destinatarios** (quién recibe) se administran por API/UI y se asignan a las reglas de alerta.
+
+| Método | Endpoint | Descripción |
+|---|---|---|
+| GET | `/api/v1/email/sender` | Remitente configurado y si el SMTP está listo |
+| POST | `/api/v1/email/test` | Envía un correo de prueba. Body: `{ to? }` (si se omite, va a los destinatarios activos; si no hay, al remitente) |
+| GET | `/api/v1/email/recipients` | Destinatarios + sus notificaciones activas (reglas con canal Email) |
+| POST | `/api/v1/email/recipients` | Agregar destinatario. Body: `{ email }` |
+| PATCH | `/api/v1/email/recipients/:id` | Activar/desactivar destinatario. Body: `{ enabled }` |
+| DELETE | `/api/v1/email/recipients/:id` | Eliminar destinatario |
+
+> **Redes con interceptación TLS** (firewalls/proxies que reemplazan el certificado, p. ej. Fortinet):
+> Node no confía en esa CA y el envío falla con `unable to verify the first certificate`.
+> Solución: apuntar `SMTP_CA_FILE` al bundle de CAs del sistema
+> (ej. `SMTP_CA_FILE=/etc/ssl/certs/ca-certificates.crt`) y reiniciar la API.
+> Tip: usa el botón **“Probar SMTP”** o `POST /email/test` para diagnosticarlo (devuelve el error SMTP real).
+
+> Si una regla con canal `EMAIL` no tiene destinatarios asignados, el aviso se envía a
+> **todos los destinatarios activos** del usuario.
 
 ### Webhooks
 | Método | Endpoint | Descripción |

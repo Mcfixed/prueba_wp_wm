@@ -42,7 +42,7 @@ model User {
   sessions     Session[]
   alertRules   AlertRule[]
   webhooks     WebhookConfig[]
-  emailConfigs EmailConfig[]
+  emailRecipients EmailRecipient[]
   auditLogs    AuditLog[]
   refreshTokens RefreshToken[]
   apiKeys      ApiKey[]
@@ -191,14 +191,15 @@ model AlertRule {
   id        String   @id @default(uuid())
   sessionId String   @map("session_id")
   userId    String   @map("user_id")
-  event     String
+  events    String[]
   channels  String[]
   enabled   Boolean  @default(true)
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  user    User    @relation(fields: [userId], references: [id])
+  session    Session         @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user       User            @relation(fields: [userId], references: [id])
+  recipients EmailRecipient[]
 
   @@map("alert_rules")
 }
@@ -219,21 +220,24 @@ model AlertHistory {
 // ──────────────────────────────────────────────
 // Email Configuration
 // ──────────────────────────────────────────────
-model EmailConfig {
-  id         String   @id @default(uuid())
-  userId     String   @map("user_id")
-  host       String
-  port       Int
-  secure     Boolean  @default(false)
-  username   String
-  password   String
-  recipients String[]
-  createdAt  DateTime @default(now()) @map("created_at")
-  updatedAt  DateTime @updatedAt @map("updated_at")
+// ──────────────────────────────────────────────
+// Email Recipients (destinatarios de avisos)
+// El remitente/SMTP se configura solo en el backend (.env):
+// SMTP_HOST / SMTP_PORT / SMTP_SECURE / SMTP_USER / SMTP_PASS
+// ──────────────────────────────────────────────
+model EmailRecipient {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  email     String
+  enabled   Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
-  owner User @relation(fields: [userId], references: [id])
+  owner User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  rules AlertRule[]
 
-  @@map("email_configs")
+  @@unique([userId, email])
+  @@map("email_recipients")
 }
 
 // ──────────────────────────────────────────────

@@ -16,6 +16,7 @@ import { config } from '../../config';
 import { emitToSession, broadcast } from '../websocket';
 import { encryptData, decryptData } from '../crypto';
 import { AlertService } from '../alerts/AlertService';
+import { shouldAlertReconnect, downtimeSeconds } from '../alerts/reconnectPolicy';
 
 interface ActiveSession {
   socket: WASocket;
@@ -24,6 +25,12 @@ interface ActiveSession {
   state: string;
   retries: number;
   closing?: boolean;
+  /** Momento en que se cayó la conexión (para medir el downtime). */
+  disconnectedAt?: number;
+  /** Timer que alerta "caído" si la sesión no vuelve dentro del umbral. */
+  disconnectAlertTimer?: NodeJS.Timeout;
+  /** Evita alertar "caído" más de una vez por la misma caída. */
+  downAlerted?: boolean;
 }
 
 export class SessionManager {
@@ -51,8 +58,16 @@ export class SessionManager {
     const sessionDir = path.join(config.baileys.sessionDir, sessionId);
     
     // Close old socket if exists (mark as closing to avoid reconnect loop)
+    let carryOver: Partial<ActiveSession> = {};
     if (this.sessions.has(sessionId)) {
       const existing = this.sessions.get(sessionId)!;
+      // Preserve downtime tracking across the reconnection so the alert policy
+      // can measure how long the session was actually down.
+      carryOver = {
+        disconnectedAt: existing.disconnectedAt,
+        disconnectAlertTimer: existing.disconnectAlertTimer,
+        downAlerted: existing.downAlerted,
+      };
       existing.closing = true;
       try { existing.socket.end(new Error('Reconnecting')); } catch { /* ignore */ }
       this.sessions.delete(sessionId);
@@ -135,11 +150,23 @@ export class SessionManager {
 
       if (connection === 'open') {
         const activeSession = this.sessions.get(sessionId);
+
+        // Downtime: si venimos de una caída, cuánto duró (null = conexión inicial).
+        const downtimeMs = activeSession?.disconnectedAt
+          ? Date.now() - activeSession.disconnectedAt
+          : null;
+        if (activeSession?.disconnectAlertTimer) {
+          clearTimeout(activeSession.disconnectAlertTimer);
+        }
+
         this.sessions.set(sessionId, {
           ...activeSession!,
           state: 'CONNECTED',
           qrCode: null,
           retries: 0,
+          disconnectedAt: undefined,
+          disconnectAlertTimer: undefined,
+          downAlerted: false,
         });
 
         // Get phone number from Baileys auth state
@@ -162,8 +189,24 @@ export class SessionManager {
         // drained as soon as the session is back online.
         dispatchSessionConnected(sessionId);
 
-        await this.alertService.evaluateAndNotify(sessionId, 'SESSION_CONNECTED', {});
-        logger.info({ sessionId, phoneNumber }, 'Session connected');
+        // Solo alertamos reconexiones que realmente importaron (caída >= umbral).
+        // Una conexión inicial (p. ej. tras reiniciar el backend) o un "blip"
+        // que reconecta en segundos NO generan alerta ni correo.
+        if (shouldAlertReconnect(downtimeMs, config.alerts.minDowntimeMs)) {
+          await this.alertService.evaluateAndNotify(sessionId, 'SESSION_CONNECTED', {
+            downtimeSeconds: downtimeSeconds(downtimeMs),
+            recoveredAt: new Date().toISOString(),
+          });
+        } else {
+          logger.debug(
+            { sessionId, downtimeMs, minDowntimeMs: config.alerts.minDowntimeMs },
+            downtimeMs === null
+              ? 'Initial connect: SESSION_CONNECTED alert skipped'
+              : 'Quick reconnect: SESSION_CONNECTED alert skipped'
+          );
+        }
+
+        logger.info({ sessionId, phoneNumber, downtimeMs }, 'Session connected');
         
         // Save credentials after successful connection
         await saveCreds();
@@ -220,8 +263,34 @@ export class SessionManager {
 
             await this.safeUpdate(sessionId, { state: 'RECONNECTING' });
 
+            // Si no vuelve dentro del umbral, alertamos la caída (una sola vez).
+            const disconnectAlertTimer = setTimeout(() => {
+              const current = this.sessions.get(sessionId);
+              if (current && current.state !== 'CONNECTED' && !current.downAlerted) {
+                this.sessions.set(sessionId, { ...current, downAlerted: true });
+                void this.alertService
+                  .evaluateAndNotify(sessionId, 'SESSION_DISCONNECTED', {
+                    reason,
+                    errorMsg,
+                    stillDownSeconds: downtimeSeconds(config.alerts.minDowntimeMs),
+                  })
+                  .catch(() => {});
+              }
+            }, config.alerts.minDowntimeMs);
+            disconnectAlertTimer.unref?.();
+
             if (activeSession) {
-              this.sessions.set(sessionId, { ...activeSession, retries, state: 'RECONNECTING' });
+              if (activeSession.disconnectAlertTimer) {
+                clearTimeout(activeSession.disconnectAlertTimer);
+              }
+              this.sessions.set(sessionId, {
+                ...activeSession,
+                retries,
+                state: 'RECONNECTING',
+                disconnectedAt: activeSession.disconnectedAt ?? Date.now(),
+                disconnectAlertTimer,
+                downAlerted: false,
+              });
             }
 
             broadcast('session:state', { sessionId, state: 'RECONNECTING' });
@@ -291,6 +360,8 @@ export class SessionManager {
       qrCode: qrCodeValue,
       state: 'CONNECTING',
       retries: 0,
+      // Keep the downtime info so a long outage still alerts on recovery.
+      ...carryOver,
     });
 
     await this.safeUpdate(sessionId, { state: 'CONNECTING' });
@@ -310,6 +381,9 @@ export class SessionManager {
     const active = this.sessions.get(sessionId);
     if (active) {
       active.closing = true; // Prevent reconnect loop
+      if (active.disconnectAlertTimer) {
+        clearTimeout(active.disconnectAlertTimer);
+      }
       active.socket.end(new Error('Manual disconnect'));
       this.sessions.delete(sessionId);
     }

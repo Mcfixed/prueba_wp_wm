@@ -68,11 +68,13 @@ export interface AlertRule {
   id: string;
   sessionId: string;
   userId: string;
-  event: string;
+  /** Una regla puede escuchar varios eventos. */
+  events: string[];
   channels: string[];
   enabled: boolean;
   createdAt: string;
   session?: { id: string; name: string };
+  recipients?: { id: string; email: string; enabled: boolean }[];
 }
 
 export interface WebhookConfig {
@@ -85,13 +87,18 @@ export interface WebhookConfig {
   sessions: { session: { id: string; name: string } }[];
 }
 
-export interface EmailConfig {
+export interface EmailRecipient {
   id: string;
-  host: string;
-  port: number;
-  secure: boolean;
-  username: string;
-  recipients: string[];
+  email: string;
+  enabled: boolean;
+  createdAt?: string;
+  notifications: {
+    ruleId: string;
+    sessionId: string | null;
+    sessionName: string;
+    events: string[];
+    fallback?: boolean;
+  }[];
 }
 
 export interface LogEntry {

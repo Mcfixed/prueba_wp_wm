@@ -33,6 +33,9 @@ export const config = {
     secure: process.env.SMTP_SECURE === 'true',
     user: process.env.SMTP_USER || '',
     pass: process.env.SMTP_PASS || '',
+    // CA extra para redes con interceptación TLS (p. ej. firewall Fortinet).
+    // Ej: /etc/ssl/certs/ca-certificates.crt
+    caFile: process.env.SMTP_CA_FILE || '',
   },
 
   encryption: {
@@ -52,7 +55,16 @@ export const config = {
 
   rateLimit: {
     windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || '900000', 10),
-    maxRequests: parseInt(process.env.RATE_LIMIT_MAX_REQUESTS || '100', 10),
+    // Per-IP ceiling. Generous on purpose: a polling SPA + several services
+    // share the same IP behind a proxy, so a low value causes false 429s.
+    maxRequests: parseInt(process.env.RATE_LIMIT_MAX_REQUESTS || '2000', 10),
+  },
+
+  alerts: {
+    // Una reconexión solo alerta si la caída duró al menos este tiempo.
+    // Los "blips" (428/515 que reconectan en segundos) no generan alerta/correo,
+    // ni la conexión inicial tras reiniciar el backend.
+    minDowntimeMs: parseInt(process.env.ALERT_RECONNECT_MIN_DOWNTIME_MS || '60000', 10),
   },
 
   cors: {
